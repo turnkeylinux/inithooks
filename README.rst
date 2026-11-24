@@ -23,7 +23,9 @@ and diagnostics, or ``sudo security-updates --json`` for machine-readable
 status. Timestamps are UTC. ``turnkey-security-updates-status`` remains
 available for read-only status, including its ``--json`` option.
 
-The daily cron-apt result is recorded separately from manual runs, so a manual
+An explicit choice to skip the first security update is recorded until an
+update runs. The daily cron-apt result is recorded separately from manual runs,
+so a manual
 retry does not erase a failed daily result. Diagnostic output for the latest
 daily run is in ``/var/lib/turnkey-security-updates/daily.log``; manual update
 output is in ``/var/log/inithooks/secupdates.log``. Both logs are readable by

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import sys
 import unittest
@@ -145,6 +146,54 @@ class SecurityUpdatesStatusTests(unittest.TestCase):
             self.assertEqual(status.manual(), 0)
         self.assertEqual(status.status()["result"], "success")
         self.assertEqual(status.status()["installed"], 2)
+
+    def test_explicit_setup_skip_is_recorded_then_manual_success_replaces_it(self):
+        status.record_setup_skip()
+        result = status.status()
+        self.assertEqual(result["source"], "setup")
+        self.assertEqual(result["result"], "skipped")
+        self.assertEqual(result["daily"]["result"], "unknown")
+        with patch.object(status, "security_sources_available", return_value=True), \
+             patch.object(status, "update_covers_security", return_value=True), \
+             patch.object(status, "invoke", side_effect=[(0, None), (0, None), (0, None), (0, 0)]):
+            self.assertEqual(status.manual(), 0)
+        result = status.status()
+        self.assertEqual(result["source"], "manual")
+        self.assertEqual(result["result"], "success")
+
+    def test_skipped_setup_preserves_previous_daily_failure(self):
+        daily = status.attempt(os.getpid(), "cron:123-456")
+        daily["monitor_signature"] = "sig"
+        with patch.object(status, "cron_monitor_signature", return_value="sig"), \
+             patch.object(status, "supported_cron_actions", return_value=True), \
+             patch.object(status, "update_covers_security", return_value=True):
+            status.change_status(daily, "running")
+            status.change_status(daily, "failed")
+            status.record_setup_skip()
+            self.assertEqual(status.status()["daily"]["result"], "failed")
+
+    def test_firstboot_skip_paths_record_the_choice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            calls = root / "calls"
+            marker = root / "marker"
+            marker.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$CALLS"\n')
+            marker.chmod(0o755)
+            ask = root / "bin/secupdates-ask.py"
+            ask.write_text('#!/bin/sh\nexit 99\n')
+            ask.chmod(0o755)
+            defaults = root / "defaults"
+            defaults.write_text('INITHOOKS_CONF="' + str(root / 'missing') + '"\nINITHOOKS_PATH="' + str(root) + '"\n')
+            script = (ROOT / "firstboot.d/95secupdates").read_text()
+            script = script.replace('/etc/default/inithooks', str(defaults))
+            script = script.replace('/usr/lib/inithooks/bin/security-updates-status', str(marker))
+            for selection in ('skip', ''):
+                with self.subTest(selection=selection):
+                    result = subprocess.run(['bash', '-e'], input=script, text=True, capture_output=True,
+                                            env=dict(os.environ, SEC_UPDATES=selection, CALLS=str(calls)))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls.read_text().splitlines(), ['--mark-skipped', '--mark-skipped'])
 
     def test_daily_failure_survives_manual_success_and_overlapping_runs(self):
         daily = status.attempt(os.getpid(), "cron:123-456")

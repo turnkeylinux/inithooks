@@ -205,6 +205,16 @@ def record(current, result, installed=None):
         print("Security update status could not be recorded.", file=sys.stderr)
 
 
+def record_setup_skip():
+    """Record an explicit first-boot choice without changing daily history."""
+    try:
+        current = attempt(os.getpid(), "setup:" + str(os.getpid()) + ":" + now())
+        change_status(current, "running")
+        change_status(current, "skipped")
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        print("Security update status could not be recorded.", file=sys.stderr)
+
+
 def security_upgrade(args):
     if any(arg in ("-s", "--simulate", "--just-print", "--dry-run", "--recon",
                    "--no-act", "-d", "--download-only", "--print-uris")
@@ -476,7 +486,7 @@ def status_file(filename):
         value = json.loads((STATE / filename).read_text())
         if (not isinstance(value, dict) or type(value.get("schema_version")) is not int
                 or value.get("schema_version") != 1
-                or value.get("result") not in ("running", "success", "failed", "unknown")
+                or value.get("result") not in ("running", "success", "failed", "unknown", "skipped")
                 or not valid_time(value.get("last_attempt"))
                 or (value.get("last_success") is not None and not valid_time(value["last_success"]))
                 or (value.get("last_check") is not None and not valid_time(value["last_check"]))
@@ -521,7 +531,8 @@ def status_file(filename):
             "installed": value.get("installed") if value["result"] == "success" else None,
             "reboot_required": True if Path("/run/reboot-required").exists() else None,
             "failure_stage": value.get("failure_stage") if value["result"] in ("failed", "unknown") else None,
-            "source": ("manual" if str(value.get("attempt_id", "")).startswith("manual:") else
+            "source": ("setup" if str(value.get("attempt_id", "")).startswith("setup:") else
+                       "manual" if str(value.get("attempt_id", "")).startswith("manual:") else
                        "daily" if str(value.get("attempt_id", "")).startswith("cron:") else None)}
 
 
@@ -600,7 +611,10 @@ if __name__ == "__main__":
                 sys.exit("Usage: turnkey-security-updates-status [--json]")
             show_status(sys.argv[1:] == ["--json"])
         else:
-            sys.exit(manual() if sys.argv[1:] == ["--manual"] else cron(sys.argv[1:]))
+            if sys.argv[1:] == ["--mark-skipped"]:
+                record_setup_skip()
+            else:
+                sys.exit(manual() if sys.argv[1:] == ["--manual"] else cron(sys.argv[1:]))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"security update status: {error}", file=sys.stderr)
         sys.exit(1)
