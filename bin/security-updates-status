@@ -215,6 +215,38 @@ def record_setup_skip():
         print("Security update status could not be recorded.", file=sys.stderr)
 
 
+def record_manual_success(current, completed):
+    """Keep the latest completed manual run even if another attempt started."""
+    try:
+        if (not valid_time(current.get("last_attempt")) or not valid_time(completed)
+                or current["last_attempt"] > completed or completed > now()):
+            raise ValueError("invalid completion time")
+        STATE.mkdir(mode=0o755, parents=True, exist_ok=True)
+        with (STATE / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            path = STATE / "manual-success.json"
+            try:
+                previous = json.loads(path.read_text())
+                if (isinstance(previous, dict) and type(previous.get("schema_version")) is int
+                        and previous["schema_version"] == 1
+                        and previous.get("result") == "success"
+                        and str(previous.get("attempt_id", "")).startswith("manual:")
+                        and valid_time(previous.get("last_attempt"))
+                        and valid_time(previous.get("last_success"))
+                        and previous["last_attempt"] <= previous["last_success"] <= now()
+                        and previous["last_success"] >= completed):
+                    return
+            except (OSError, ValueError, TypeError):
+                pass
+            write_json(path, {"schema_version": 1, "result": "success",
+                              "last_attempt": current["last_attempt"],
+                              "last_success": completed,
+                              "attempt_id": current["attempt_id"]})
+    except (OSError, ValueError, TypeError, KeyError):
+        # Recording an outcome must not change the update command's result.
+        print("Security update status could not be recorded.", file=sys.stderr)
+
+
 def security_upgrade(args):
     if any(arg in ("-s", "--simulate", "--just-print", "--dry-run", "--recon",
                    "--no-act", "-d", "--download-only", "--print-uris")
@@ -470,8 +502,11 @@ def manual():
                 log.write(reason + "\n")
                 log.flush()
         if current:
+            completed = now()
             record(current, "unknown" if incomplete or not sources_available else "success",
                    count if not incomplete and sources_available else None)
+            if sources_available:
+                record_manual_success(current, completed)
         # A custom or missing security source cannot establish a reliable
         # outcome even if APT itself completed successfully.
         return 0 if sources_available else 1
@@ -539,7 +574,11 @@ def status_file(filename):
 def status():
     value = status_file("status.json")
     daily = status_file("daily.json")
+    manual = status_file("manual-success.json")
+    if manual.get("source") != "manual" or manual.get("result") != "success":
+        manual = {"result": "unknown", "last_attempt": None, "last_success": None}
     value["daily"] = {key: daily.get(key) for key in ("result", "last_attempt", "last_success", "failure_stage")}
+    value["manual"] = {key: manual.get(key) for key in ("result", "last_attempt", "last_success")}
     return value
 
 
@@ -567,7 +606,9 @@ def show_status(as_json):
         except OSError:
             print("Run with sudo to read the daily output.")
         print("Retry: sudo security-updates")
-    print("Most recent update:", value["result"])
+    print("Most recently started update:", value["result"])
+    if value["manual"]["result"] == "success":
+        print("Last successful manual run:", value["manual"]["last_success"])
     if value["source"] == "manual" and value["result"] in ("failed", "unknown"):
         if value["failure_stage"]:
             print("Manual update failed during:", value["failure_stage"])

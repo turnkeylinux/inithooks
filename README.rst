@@ -35,6 +35,10 @@ cannot be tracked. A failed or interrupted run retains the previous successful
 timestamps. The reboot indicator appears when the system has created
 ``/run/reboot-required``.
 
+The JSON status includes ``manual.last_success`` and ``manual.last_attempt``
+for the latest completed successful manual run. This record remains available
+when a scheduled update overlaps the manual run.
+
 
 Initialization fence
 --------------------
