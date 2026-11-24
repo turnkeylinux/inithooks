@@ -504,8 +504,11 @@ def status_file(filename):
             value["result"] = "interrupted"
     if str(value.get("attempt_id", "")).startswith("cron:"):
         try:
+            # The recorded outcome describes the completed run. Unrelated
+            # changes such as mail settings can alter the current signature
+            # without changing what happened during that run.
             if (not value.get("monitor_signature")
-                    or value["monitor_signature"] != cron_monitor_signature()
+                    or not cron_monitor_signature()
                     or not supported_cron_actions()
                     or not update_covers_security([])):
                 value["result"] = "unknown"

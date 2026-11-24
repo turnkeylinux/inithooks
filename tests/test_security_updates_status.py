@@ -163,6 +163,30 @@ class SecurityUpdatesStatusTests(unittest.TestCase):
         self.assertEqual(result["daily"]["result"], "failed")
         self.assertEqual(result["daily"]["failure_stage"], "repository refresh")
 
+    def test_mail_configuration_change_keeps_recorded_daily_outcome(self):
+        for outcome in ("success", "failed"):
+            with self.subTest(outcome=outcome):
+                daily = status.attempt(os.getpid(), "cron:123-456")
+                daily["monitor_signature"] = "before-mail-setup"
+                with patch.object(status, "cron_monitor_signature", return_value="after-mail-setup"), \
+                     patch.object(status, "supported_cron_actions", return_value=True), \
+                     patch.object(status, "update_covers_security", return_value=True):
+                    status.change_status(daily, "running")
+                    status.change_status(daily, outcome)
+                    self.assertEqual(status.status()["daily"]["result"], outcome)
+
+    def test_removed_monitor_or_unsupported_actions_remain_unavailable(self):
+        daily = status.attempt(os.getpid(), "cron:123-456")
+        daily["monitor_signature"] = "prior"
+        status.change_status(daily, "running")
+        status.change_status(daily, "success")
+        for signature, supported in (("", True), ("present", False)):
+            with self.subTest(signature=signature, supported=supported), \
+                 patch.object(status, "cron_monitor_signature", return_value=signature), \
+                 patch.object(status, "supported_cron_actions", return_value=supported), \
+                 patch.object(status, "update_covers_security", return_value=True):
+                self.assertEqual(status.status()["daily"]["result"], "unknown")
+
     def test_daily_partial_refresh_fails_with_diagnostic_log(self):
         env = {"TURNKEY_SECURITY_CRON_ID": "123-456", "TURNKEY_SECURITY_CRON_PID": str(os.getpid())}
         command = [sys.executable, "-c", 'import sys; print("Failed to fetch repository", file=sys.stderr)']
