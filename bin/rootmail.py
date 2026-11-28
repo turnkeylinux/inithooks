@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-from libinithooks import onboarding
+from libinithooks import rootmail
 from libinithooks.dialog_wrapper import Dialog
 
 DISABLED = '/var/lib/turnkey-onboarding/root-forward-disabled'
@@ -13,22 +13,15 @@ HELPER = '/usr/lib/inithooks/bin/secalerts.sh'
 
 def main():
     dialog = Dialog('TurnKey Linux - Reconfigure')
-    address = onboarding.load().get('notification_choice', '')
-    if not onboarding.valid_email(address):
-        match = re.search(r'^root:\s*([^\s#]+)', onboarding.read_text(onboarding.ALIASES), re.M)
-        address = match.group(1) if match else ''
-    if not onboarding.valid_email(address):
+    state = rootmail.status()
+    if state['state'] == 'missing_contact':
         dialog.msgbox('System mail forwarding', 'Set a security contact first using Reconfigure.')
         return
-    enabled = not os.path.exists(DISABLED)
-    current = re.search(r'^root:\s*([^\n#]+)', onboarding.read_text(onboarding.ALIASES), re.M)
-    current = current.group(1).strip() if current else ''
-    if enabled and current.lower() != address.lower():
+    if state['state'] == 'custom':
         dialog.msgbox('System mail forwarding', 'The root mail alias has a custom configuration. Edit /etc/aliases to change it.')
         return
-    if not enabled and current not in ('', 'root'):
-        dialog.msgbox('System mail forwarding', 'The root mail alias has a custom configuration. Edit /etc/aliases to change it.')
-        return
+    address = state['address']
+    enabled = state['state'] == 'enabled'
     if enabled:
         text = (f'This server forwards system mail to {address}. Depending on your settings, '
                 'this may include security update reports, backup failure notices, and low disk space alerts.\n\n'
@@ -39,8 +32,7 @@ def main():
         action, label = 'on', 'Enable'
     if dialog.yesno('System mail forwarding', text, label, 'Back'):
         try:
-            onboarding.notification_choice(address)
-            subprocess.run([HELPER, '--root-forward', action, address], check=True, timeout=45)
+            rootmail.set_forwarding(action == 'on')
         except (OSError, subprocess.SubprocessError):
             dialog.error('Could not change system mail forwarding. Check the local mail service and try again.')
 
