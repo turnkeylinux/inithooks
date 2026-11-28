@@ -1512,6 +1512,29 @@ class MailTest(unittest.TestCase):
         self.assertTrue((mail.STATE_DIR / "provision-pending").exists())
         self.assertEqual(self.browser_connect("--pending"), {"status": "idle"})
 
+    def test_poll_accepts_expected_code_from_stdin_and_rejects_replaced_request(self):
+        self.start_connection()
+        output = io.StringIO()
+        with patch.object(mail.sys, "argv", ["turnkey-hub", "connect", "--poll", "--expected-code-stdin", "--background", "--json"]), \
+                patch.object(mail.sys, "stdin", io.StringIO("ABCD-1234\n")), \
+                patch.object(mail.sys, "stdout", output), patch.object(mail.os, "geteuid", return_value=0), \
+                patch.object(mail.os, "umask"), patch.object(mail, "request") as request:
+            self.assertEqual(mail.main(), 0)
+        self.assertEqual(json.loads(output.getvalue()), {"status": "replaced"})
+        request.assert_not_called()
+
+    def test_expected_code_stdin_requires_poll_and_valid_code(self):
+        with patch.object(mail.sys, "argv", ["turnkey-hub", "connect", "--expected-code-stdin", "--json"]), \
+                patch.object(mail.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+            mail.main()
+        output = io.StringIO()
+        with patch.object(mail.sys, "argv", ["turnkey-hub", "connect", "--poll", "--expected-code-stdin", "--json"]), \
+                patch.object(mail.sys, "stdin", io.StringIO("private-invalid")), \
+                patch.object(mail.sys, "stdout", output), patch.object(mail.os, "geteuid", return_value=0):
+            self.assertEqual(mail.main(), 1)
+        self.assertEqual(json.loads(output.getvalue())["status"], "error")
+        self.assertNotIn("private-invalid", output.getvalue())
+
     def test_browser_denial_and_remote_expiry_end_the_saved_request(self):
         for result in ("expired", "denied"):
             with self.subTest(result=result):

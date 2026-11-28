@@ -1190,7 +1190,9 @@ def main():
     mode.add_argument("--poll", action="store_true")
     mode.add_argument("--pending", action="store_true")
     connect.add_argument("--resume", action="store_true")
-    connect.add_argument("--expected-code")
+    expected = connect.add_mutually_exclusive_group()
+    expected.add_argument("--expected-code")
+    expected.add_argument("--expected-code-stdin", action="store_true")
     connect.add_argument("--notified", action="store_true")
     connect.add_argument("--background", action="store_true")
     custom = commands.add_parser("configure")
@@ -1209,7 +1211,7 @@ def main():
     if args.command == "connect" and (args.notified or args.background) and not args.poll:
         parser.error("--notified and --background require --poll")
     if args.command == "connect" and ((args.resume and not args.start) or
-                                      (args.expected_code is not None and not args.poll)):
+                                      ((args.expected_code is not None or args.expected_code_stdin) and not args.poll)):
         parser.error("--resume requires --start and --expected-code requires --poll")
     local_read_only = args.command == "status" and args.read_only
     if local_read_only and not args.local:
@@ -1218,6 +1220,11 @@ def main():
     try:
         if os.geteuid() != 0:
             raise Error("Run this command as root.")
+        if args.command == "connect" and args.expected_code_stdin:
+            code = sys.stdin.read(64).strip()
+            if not re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", code):
+                raise Error("Enter a valid connection code on standard input.")
+            args.expected_code = code
         os.umask(0o077)
         if args.command == "dns-update":
             os.execv("/usr/bin/hubdns-update", ["hubdns-update"])
