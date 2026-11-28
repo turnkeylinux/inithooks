@@ -7,8 +7,8 @@
 
 . /etc/default/inithooks
 if [ "$(echo $SUDOADMIN | tr [A-Z] [a-z] )" = "true" ]; then
-    TURNKEY_SUDOADMIN_FIRSTBOOT=1 turnkey-sudoadmin on --disable-setpass
+    turnkey-sudoadmin on --disable-setpass
 elif [ "$(echo $SUDOADMIN | tr [A-Z] [a-z] )" = "false" ]; then
-    TURNKEY_SUDOADMIN_FIRSTBOOT=1 turnkey-sudoadmin off --disable-setpass
+    turnkey-sudoadmin off --disable-setpass
 fi
 

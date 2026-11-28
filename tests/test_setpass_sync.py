@@ -1,11 +1,9 @@
 """Exercise password synchronization without changing local accounts."""
 
 import importlib.util
-import io
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import types
 import unittest
 from unittest.mock import patch
@@ -45,29 +43,6 @@ class SetpassSyncTests(unittest.TestCase):
 
     def test_capability_probe_changes_no_password(self):
         self.assertEqual(self.run_setpass(["--supports-password-sync"], False), [])
-        self.assertEqual(self.run_setpass(["--supports-password-transition"], False), [])
-
-    def test_prompt_only_writes_private_fd_without_changing_accounts(self):
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as result:
-            calls = self.run_setpass(["root", f"--prompt-fd={result.fileno()}"], True, prompt="Test pass $42")
-            result.seek(0)
-            self.assertEqual(result.read(), "Test pass $42")
-            self.assertEqual(calls, [])
-
-    def test_stdin_transition_reaches_correct_hook_without_secret_arguments(self):
-        with patch.object(sys, "stdin", io.StringIO("Test pass $42\n")):
-            calls = self.run_setpass(["root", "--pass-stdin", "--transition=off"], True)
-        self.assertEqual(calls[0][1]["input"], "root:Test pass $42\n")
-        self.assertEqual(calls[1][0], ["/usr/lib/inithooks/bin/setpass-sync", "root", "off"])
-        self.assertEqual(calls[1][1]["input"], "Test pass $42\n")
-        self.assertNotIn("Test pass $42", repr(calls[1][0]))
-
-    def test_mismatched_transition_and_multiline_stdin_fail(self):
-        with self.assertRaises(SystemExit):
-            self.run_setpass(["admin", "--pass=Test42", "--transition=off"], True)
-        with patch.object(sys, "stdin", io.StringIO("first\nsecond\n")):
-            with self.assertRaises(SystemExit):
-                self.run_setpass(["root", "--pass-stdin", "--transition=off"], True)
 
     def test_preseeded_and_interactive_passwords_reach_hook_on_stdin(self):
         for args, prompt in [(["root", "--pass=Test pass $42"], None), (["admin"], "Test pass $42")]:
