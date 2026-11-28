@@ -12,6 +12,10 @@
 
 old=$(hostname)
 
+# Bash and container runtimes may already supply the current hostname. Avoid
+# rewriting unchanged files, including runtime-managed bind mounts.
+[[ "$old" == "$HOSTNAME" ]] && exit 0
+
 for file in \
    /etc/exim4/update-exim4.conf.conf \
    /etc/printcap \
