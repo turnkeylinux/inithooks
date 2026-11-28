@@ -11,6 +11,9 @@
 # 
 SUDOADMIN_STATE=/etc/sudoadmin/state
 
+# A prompted password is held in a shell variable briefly. Never trace it.
+set +x
+
 fatal() { echo "FATAL [$(basename $0)]: $@" 1>&2; exit 1; }
 warn() { echo "WARN [$(basename $0)]: $@"; }
 info() { echo "INFO [$(basename $0)]: $@"; }
@@ -186,15 +189,35 @@ restart_sshd() {
     fi
 }
 
-setpass() {
-    info $FUNCNAME $@
-    username=$1
-    script=/usr/lib/inithooks/bin/setpass.py
-    if [ -x $script ]; then
-        $script $username
+prompt_target_password() {
+    local username=$1
+    local script=/usr/lib/inithooks/bin/setpass.py
+    if [ ! -x "$script" ]; then
+        echo "Password setup is unavailable; administrator mode was not changed." >&2
+        return 1
+    fi
+    # Keep dialog output on the terminal and capture only the private fd.
+    if target_password=$("$script" "$username" --prompt-fd=3 3>&1 >/dev/tty); then
+        return 0
     else
-        echo "Set password for $username"
-        passwd $username
+        return $?
+    fi
+}
+
+apply_target_password() {
+    local username=$1 mode=$2 state rc
+    state=$(passwd -S "$username" | awk '{print $2}')
+    if (set -o pipefail; printf '%s\n' "$target_password" | /usr/lib/inithooks/bin/setpass.py "$username" --pass-stdin --transition="$mode"); then
+        unset target_password
+        return 0
+    else
+        rc=$?
+        unset target_password
+        if [ "$state" = L ]; then
+            passwd -l "$username" >/dev/null || warn "Could not restore the target account lock"
+        fi
+        echo "Password setup failed; administrator mode was not switched. The target password or Samba access may have changed; the previous administrator remains available." >&2
+        return "$rc"
     fi
 }
 
@@ -218,8 +241,14 @@ check_status() {
 case $1 in
     on)
         [ "$(id -u)" != "0" ] && fatal "must be run with root permissions"
+        if [ "${2:-}" != "--disable-setpass" ]; then
+            prompt_target_password "admin"
+        fi
         install_sudo;
         create_user "admin";
+        if [ "${2:-}" != "--disable-setpass" ]; then
+            apply_target_password "admin" "on"
+        fi
         passwordless_sudo "admin";
         inithooks_sudoadmin "true";
         setup_initfence "admin";
@@ -232,11 +261,14 @@ case $1 in
         set_sshrootbanner 'Please login as user "admin" rather than user "root".';
         restart_sshd;
         set_status "on"
-        [ "$2" == "--disable-setpass" ] || setpass "admin";
         ;;
 
     off)
         [ "$(id -u)" != "0" ] && fatal "must be run with root permissions"
+        if [ "${2:-}" != "--disable-setpass" ]; then
+            prompt_target_password "root"
+            apply_target_password "root" "off"
+        fi
         inithooks_sudoadmin "false";
         setup_initfence "root";
         update_confconsole_services "root" "admin";
@@ -248,7 +280,6 @@ case $1 in
         set_sshrootbanner "";
         restart_sshd;
         set_status "off"
-        [ "$2" == "--disable-setpass" ] || setpass "root";
         ;;
 
     status)
