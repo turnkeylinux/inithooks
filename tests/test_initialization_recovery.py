@@ -134,18 +134,23 @@ class HubRetryTest(unittest.TestCase):
 
     def test_free_browser_connection_does_not_attempt_backup(self):
         dialog = unittest.mock.Mock()
-        dialog.menu.return_value = "Link"
-        dialog.yesno.return_value = True
         responses = [{"verification_uri": "https://hub.turnkeylinux.org/connect", "user_code": "ABCD&1234"},
                      {"status": "ready", "domain": "sample.tklapp.com"}]
+        notifications = unittest.mock.Mock()
         with patch.object(sys, "argv", ["hubservices.py"]), patch.object(self.module.signal, "signal"), \
                 patch.object(self.module, "Dialog", return_value=dialog), \
-                patch.object(self.module.hub_push, "confirm", return_value="check"), \
-                patch.object(self.module, "mail_call", side_effect=responses), \
+                patch.object(self.module.hub_push.Notifications, "open", return_value=notifications), \
+                patch.object(self.module.hub_push, "confirm", return_value="check") as confirm, \
+                patch.object(self.module.onboarding, "observe") as observe, \
+                patch.object(self.module, "mail_call", side_effect=responses) as mail_call, \
                 patch.object(self.module.subprocess, "run") as run:
             self.module.main()
         run.assert_not_called()
-        self.assertIn("CONNECTED:", dialog.msgbox.call_args.args[1])
+        self.assertEqual(mail_call.call_args_list, [unittest.mock.call("connect", "--start"),
+                                                   unittest.mock.call("connect", "--poll", "--background")])
+        confirm.assert_called_once()
+        observe.assert_any_call("link_completed")
+        notifications.close.assert_called_once_with()
 
     def test_retry_accepts_only_tklbam_completed_initialization(self):
         self.assertEqual(self.run_main(1, "error: already initialized\n"),
