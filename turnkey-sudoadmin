@@ -186,16 +186,19 @@ restart_sshd() {
     fi
 }
 
-setpass() {
-    info $FUNCNAME $@
-    username=$1
-    script=/usr/lib/inithooks/bin/setpass.py
-    if [ -x $script ]; then
-        $script $username
-    else
-        echo "Set password for $username"
-        passwd $username
-    fi
+prompt_target_password() {
+    local username=$1
+    local script=/usr/lib/inithooks/bin/setpass.py
+    [ -x "$script" ] || fatal "Password setup is unavailable; administrator mode was not changed."
+    # Dialogs stay on the controlling terminal; only fd 3 is captured.
+    target_password=$("$script" "$username" --prompt-fd=3 3>&1 >/dev/tty)
+}
+
+set_prompted_password() {
+    local username=$1
+    # The password stays out of command arguments and is not written to disk.
+    printf '%s\n' "$target_password" | /usr/lib/inithooks/bin/setpass.py "$username" --pass-stdin
+    unset target_password
 }
 
 set_status() {
@@ -218,6 +221,7 @@ check_status() {
 case $1 in
     on)
         [ "$(id -u)" != "0" ] && fatal "must be run with root permissions"
+        [ "$2" == "--disable-setpass" ] || prompt_target_password "admin"
         install_sudo;
         create_user "admin";
         passwordless_sudo "admin";
@@ -232,11 +236,12 @@ case $1 in
         set_sshrootbanner 'Please login as user "admin" rather than user "root".';
         restart_sshd;
         set_status "on"
-        [ "$2" == "--disable-setpass" ] || setpass "admin";
+        [ "$2" == "--disable-setpass" ] || set_prompted_password "admin";
         ;;
 
     off)
         [ "$(id -u)" != "0" ] && fatal "must be run with root permissions"
+        [ "$2" == "--disable-setpass" ] || prompt_target_password "root"
         inithooks_sudoadmin "false";
         setup_initfence "root";
         update_confconsole_services "root" "admin";
@@ -248,7 +253,7 @@ case $1 in
         set_sshrootbanner "";
         restart_sshd;
         set_status "off"
-        [ "$2" == "--disable-setpass" ] || setpass "root";
+        [ "$2" == "--disable-setpass" ] || set_prompted_password "root";
         ;;
 
     status)

@@ -7,6 +7,8 @@ Arguments:
 
 Options:
     -p --pass=    if not provided, will ask interactively
+    --pass-stdin  read a password from standard input
+    --prompt-fd=  prompt without changing the account, then write to this fd
 """
 
 import sys
@@ -37,7 +39,9 @@ def main():
         return
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        opts, args = getopt.gnu_getopt(sys.argv[1:], "hp:", ["help", "pass="])
+        opts, args = getopt.gnu_getopt(
+            sys.argv[1:], "hp:", ["help", "pass=", "pass-stdin", "prompt-fd="]
+        )
     except getopt.GetoptError as e:
         usage(e)
 
@@ -46,13 +50,33 @@ def main():
 
     username = args[0]
     password = ""
+    read_stdin = False
+    prompt_fd = None
     for opt, val in opts:
         if opt in ("-h", "--help"):
             usage()
         elif opt in ("-p", "--pass"):
             password = val
+        elif opt == "--pass-stdin":
+            read_stdin = True
+        elif opt == "--prompt-fd":
+            try:
+                prompt_fd = int(val)
+            except ValueError:
+                usage("Invalid prompt file descriptor")
 
-    if not password:
+    if sum((bool(password), read_stdin, prompt_fd is not None)) > 1:
+        usage("Choose one password input method")
+    if prompt_fd is not None and prompt_fd < 3:
+        usage("Prompt output requires a private file descriptor")
+
+    if read_stdin:
+        password = sys.stdin.read()
+        if not password.endswith("\n"):
+            fatal("Password input must end with a newline")
+        password = password[:-1]
+
+    if not password and not read_stdin:
         from libinithooks.dialog_wrapper import Dialog
 
         d = Dialog("TurnKey GNU/Linux - First boot configuration")
@@ -61,7 +85,19 @@ def main():
             f"Please enter new password for the {username} account.",
         )
 
-    assert password
+    if not password:
+        fatal("Password cannot be empty")
+    if (read_stdin or prompt_fd is not None) and any(
+        char in password for char in ("\n", "\r", "\0")
+    ):
+        fatal("Password cannot contain a newline or NUL")
+    if prompt_fd is not None:
+        try:
+            with os.fdopen(os.dup(prompt_fd), "w", encoding="utf-8") as stream:
+                stream.write(password)
+        except OSError as e:
+            fatal(f"Unable to return prompted password: {e}")
+        return
     sync_hook = "/usr/lib/inithooks/bin/setpass-sync"
     has_sync_hook = os.path.exists(sync_hook)
     if has_sync_hook and any(char in password for char in ("\n", "\r", "\0")):
