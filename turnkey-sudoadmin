@@ -186,19 +186,50 @@ restart_sshd() {
     fi
 }
 
+clear_prompt_secret() {
+    unset target_password
+    if [ "${sudoadmin_restore_xtrace:-0}" = 1 ]; then
+        sudoadmin_restore_xtrace=0
+        set -x
+    fi
+}
+
 prompt_target_password() {
     local username=$1
     local script=/usr/lib/inithooks/bin/setpass.py
     [ -x "$script" ] || fatal "Password setup is unavailable; administrator mode was not changed."
+    # A caller may have enabled xtrace with bash -x or exported SHELLOPTS.
+    # Suspend it before the secret enters shell state, and clear that state
+    # before restoring it on every normal/error exit from this script.
+    if [[ $- == *x* ]]; then
+        set +x
+        sudoadmin_restore_xtrace=1
+    else
+        sudoadmin_restore_xtrace=0
+    fi
+    trap clear_prompt_secret EXIT
     # Dialogs stay on the controlling terminal; only fd 3 is captured.
-    target_password=$("$script" "$username" --prompt-fd=3 3>&1 >/dev/tty)
+    if target_password=$("$script" "$username" --prompt-fd=3 3>&1 >/dev/tty); then
+        return 0
+    else
+        local result=$?
+        clear_prompt_secret
+        trap - EXIT
+        return "$result"
+    fi
 }
 
 set_prompted_password() {
-    local username=$1
+    local username=$1 result
     # The password stays out of command arguments and is not written to disk.
-    printf '%s\n' "$target_password" | /usr/lib/inithooks/bin/setpass.py "$username" --pass-stdin
-    unset target_password
+    if printf '%s\n' "$target_password" | /usr/lib/inithooks/bin/setpass.py "$username" --pass-stdin; then
+        result=0
+    else
+        result=$?
+    fi
+    clear_prompt_secret
+    trap - EXIT
+    return "$result"
 }
 
 set_status() {
