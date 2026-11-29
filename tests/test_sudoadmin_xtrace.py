@@ -40,6 +40,9 @@ class SudoAdminTraceTests(unittest.TestCase):
         program = program.replace(">/dev/tty", ">/dev/null")
         self.script = root / "turnkey-sudoadmin"
         self.script.write_text(program, encoding="utf-8")
+        fake_id = root / "id"
+        fake_id.write_text("#!/bin/sh\necho 0\n", encoding="utf-8")
+        fake_id.chmod(0o755)
 
     def run_harness(self, action, *, inherit=False, extra=None):
         env = dict(os.environ)
@@ -77,6 +80,36 @@ class SudoAdminTraceTests(unittest.TestCase):
             'prompt_target_password root; exit $?', extra={"CANCEL": "1"},
         )
         self.assertEqual(result.returncode, 130)
+
+    def test_traced_script_cancel_stops_before_either_transition(self):
+        program = self.script.read_text(encoding="utf-8")
+        # Replace only the first mutating step in each branch with a sentinel.
+        # A broken cancellation cannot change the test machine's accounts.
+        program = program.replace(
+            "        install_sudo;", "        echo MUTATION_DETECTED; exit 91;", 1
+        )
+        program = program.replace(
+            '        inithooks_sudoadmin "false";',
+            "        echo MUTATION_DETECTED; exit 91;", 1,
+        )
+        guarded = Path(self.temp.name) / "guarded-sudoadmin"
+        guarded.write_text(program, encoding="utf-8")
+        for mode in ("on", "off"):
+            for inherit in (False, True):
+                env = dict(os.environ, CANCEL="1", PATH=self.temp.name + ":" + os.environ["PATH"])
+                args = ["bash"]
+                if inherit:
+                    env["SHELLOPTS"] = "braceexpand:hashall:interactive-comments:xtrace"
+                else:
+                    args.append("-x")
+                with self.subTest(mode=mode, inherit=inherit):
+                    result = subprocess.run(
+                        [*args, str(guarded), mode], capture_output=True,
+                        text=True, env=env, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 130)
+                    self.assertNotIn("MUTATION_DETECTED", result.stdout)
+                    self.assertNotIn(CANARY, result.stdout + result.stderr)
 
     def test_error_after_prompt_clears_secret_before_exit_trace(self):
         result = self.run_harness('prompt_target_password root; exit 23')

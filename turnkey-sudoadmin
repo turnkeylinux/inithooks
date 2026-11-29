@@ -9,6 +9,8 @@
 # Free Software Foundation; either version 3 of the License, or (at your
 # option) any later version.
 # 
+set -e
+
 SUDOADMIN_STATE=/etc/sudoadmin/state
 
 fatal() { echo "FATAL [$(basename $0)]: $@" 1>&2; exit 1; }
