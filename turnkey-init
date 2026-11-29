@@ -52,6 +52,7 @@ def usage(e=None):
 # turnkey-init
 BLACKLIST = ['15regen-sslcert',
              '92etckeeper', ]
+FTPS_PENDING_MARKER = '/var/lib/inithooks/ftps-certificate-pending'
 
 
 class Config(ConfFile):
@@ -83,7 +84,9 @@ class InitHooks:
         scripts.sort()
         for fname in scripts:
             fpath = os.path.join(dpath, fname)
-            if os.access(fpath, os.X_OK) and fname not in BLACKLIST:
+            pending_ftps_retry = (fname == '15regen-sslcert' and
+                                  os.path.isfile(FTPS_PENDING_MARKER))
+            if os.access(fpath, os.X_OK) and (fname not in BLACKLIST or pending_ftps_retry):
                 self._exec(fpath)
 
 

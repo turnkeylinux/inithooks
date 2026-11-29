@@ -34,8 +34,12 @@ turnkey_make_ssl_cert=$(which turnkey-make-ssl-cert) \
 # We use predefined 4096 bits default dhparams file for TLS1.2 (not needed for
 # TLS1.3)
 # See https://github.com/turnkeylinux/tracker/issues/1653 for more info.
-info "Generating SSL/TLS cert & key."
-$turnkey_make_ssl_cert --default --force
+if [[ "$ftps_pending" == true ]] && "$ftps_helper" ready; then
+    info "Retrying pending FTPS activation with the existing instance certificate."
+else
+    info "Generating SSL/TLS cert & key."
+    $turnkey_make_ssl_cert --default --force
+fi
 
 # Restart relevant services
 SERVICES=(nginx apache2 lighttpd tomcat10 tomcat11 webmin pure-ftpd)
@@ -65,6 +69,7 @@ if [[ "$ftps_pending" == true ]]; then
     key_pub=$(openssl pkey -pubout -in /etc/ssl/private/cert.key) \
         || fatal "Cannot read the generated private key."
     [[ "$cert_pub" == "$key_pub" ]] || fatal "Generated certificate and key do not match."
+    "$ftps_helper" mark-ready
     "$ftps_helper" activate
 fi
 

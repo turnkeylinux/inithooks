@@ -30,9 +30,26 @@ def prepare(link=LINK, marker=MARKER):
     if active:
         subprocess.run(['systemctl', 'stop', 'pure-ftpd'], check=True)
     marker.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    os.close(fd)
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, b'pending\n')
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     replace_link(link, PENDING)
+
+
+def ready(marker=MARKER):
+    return marker.is_file() and marker.read_text() == 'ready\n'
+
+
+def mark_ready(marker=MARKER):
+    fd = os.open(marker, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
+    try:
+        os.write(fd, b'ready\n')
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def activate(link=LINK, marker=MARKER):
@@ -58,10 +75,14 @@ def main():
             prepare()
         elif sys.argv[1:] == ['pending']:
             return 0 if MARKER.is_file() else 1
+        elif sys.argv[1:] == ['ready']:
+            return 0 if ready() else 1
+        elif sys.argv[1:] == ['mark-ready']:
+            mark_ready()
         elif sys.argv[1:] == ['activate']:
             activate()
         else:
-            raise RuntimeError('Expected prepare, pending or activate')
+            raise RuntimeError('Expected prepare, pending, ready, mark-ready or activate')
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f'FTPS first-boot certificate: {exc}', file=sys.stderr)
         return 1
