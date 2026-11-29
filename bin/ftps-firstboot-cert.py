@@ -26,9 +26,9 @@ def prepare(link=LINK, marker=MARKER):
         raise RuntimeError('FTP certificate path is not a managed symlink')
     if link.is_symlink() and os.readlink(link) not in (CERT, PENDING):
         raise RuntimeError('FTP certificate symlink is customized')
-    active = subprocess.run(['systemctl', 'is-active', '--quiet', 'pure-ftpd']).returncode == 0
-    if active:
-        subprocess.run(['systemctl', 'stop', 'pure-ftpd'], check=True)
+    # Stopping an already inactive unit is harmless; an unknown service state
+    # must not leave an old-cert daemon alive while the image is prepared.
+    subprocess.run(['systemctl', 'stop', 'pure-ftpd'], check=True)
     marker.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     try:
@@ -55,6 +55,8 @@ def mark_ready(marker=MARKER):
 def activate(link=LINK, marker=MARKER):
     if not marker.is_file():
         return
+    if not ready(marker):
+        raise RuntimeError('FTP instance certificate has not been validated')
     if not link.is_symlink() or os.readlink(link) not in (PENDING, CERT):
         raise RuntimeError('FTP certificate symlink changed; preserve it and resolve setup')
     if os.readlink(link) == PENDING:

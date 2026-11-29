@@ -28,7 +28,7 @@ class FTPSFirstbootGateTests(unittest.TestCase):
 
     @patch.object(gate.subprocess, 'run')
     def test_enabled_service_prepares_and_activates(self, run):
-        run.side_effect = [self.result(0), self.result(), self.result(0, 'enabled\n'), self.result()]
+        run.side_effect = [self.result(), self.result(0, 'enabled\n'), self.result()]
         gate.prepare(self.link, self.marker)
         self.assertEqual(self.link.readlink(), Path(gate.PENDING))
         self.assertEqual(self.marker.stat().st_mode & 0o777, 0o600)
@@ -42,8 +42,9 @@ class FTPSFirstbootGateTests(unittest.TestCase):
 
     @patch.object(gate.subprocess, 'run')
     def test_disabled_service_stays_stopped(self, run):
-        run.side_effect = [self.result(3), self.result(1, 'disabled\n')]
+        run.side_effect = [self.result(), self.result(1, 'disabled\n')]
         gate.prepare(self.link, self.marker)
+        gate.mark_ready(self.marker)
         gate.activate(self.link, self.marker)
         self.assertEqual(run.call_count, 2)
         self.assertEqual(self.link.readlink(), Path(gate.CERT))
@@ -51,10 +52,11 @@ class FTPSFirstbootGateTests(unittest.TestCase):
 
     @patch.object(gate.subprocess, 'run')
     def test_failed_restart_retains_marker_and_retry_works(self, run):
-        run.side_effect = [self.result(3), self.result(0, 'enabled\n'),
+        run.side_effect = [self.result(), self.result(0, 'enabled\n'),
                            subprocess.CalledProcessError(1, 'systemctl'),
                            self.result(0, 'enabled\n'), self.result()]
         gate.prepare(self.link, self.marker)
+        gate.mark_ready(self.marker)
         with self.assertRaises(subprocess.CalledProcessError):
             gate.activate(self.link, self.marker)
         self.assertTrue(self.marker.exists())
@@ -74,11 +76,21 @@ class FTPSFirstbootGateTests(unittest.TestCase):
 
     @patch.object(gate.subprocess, 'run')
     def test_unknown_enabled_state_keeps_marker(self, run):
-        run.side_effect = [self.result(3), self.result(1, '')]
+        run.side_effect = [self.result(), self.result(1, '')]
+        gate.prepare(self.link, self.marker)
+        gate.mark_ready(self.marker)
+        with self.assertRaises(RuntimeError):
+            gate.activate(self.link, self.marker)
+        self.assertTrue(self.marker.exists())
+
+    @patch.object(gate.subprocess, 'run')
+    def test_unvalidated_certificate_cannot_activate(self, run):
+        run.return_value = self.result()
         gate.prepare(self.link, self.marker)
         with self.assertRaises(RuntimeError):
             gate.activate(self.link, self.marker)
         self.assertTrue(self.marker.exists())
+        self.assertEqual(self.link.readlink(), Path(gate.PENDING))
 
 
 if __name__ == '__main__':
