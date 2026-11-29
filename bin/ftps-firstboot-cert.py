@@ -22,6 +22,8 @@ def replace_link(link, target):
 
 
 def prepare(link=LINK, marker=MARKER):
+    if os.path.lexists(PENDING):
+        raise RuntimeError('FTP pending certificate path already exists; preserve it and resolve setup')
     if link.exists() and not link.is_symlink():
         raise RuntimeError('FTP certificate path is not a managed symlink')
     if link.is_symlink() and os.readlink(link) not in (CERT, PENDING):

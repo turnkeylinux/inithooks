@@ -75,6 +75,18 @@ class FTPSFirstbootGateTests(unittest.TestCase):
         run.assert_not_called()
 
     @patch.object(gate.subprocess, 'run')
+    def test_existing_pending_target_fails_before_mutation(self, run):
+        sentinel = Path(self.temp.name) / 'existing-pending.pem'
+        sentinel.write_text('keep')
+        with patch.object(gate, 'PENDING', str(sentinel)):
+            with self.assertRaises(RuntimeError):
+                gate.prepare(self.link, self.marker)
+        self.assertEqual(sentinel.read_text(), 'keep')
+        self.assertEqual(self.link.readlink(), Path(gate.CERT))
+        self.assertFalse(self.marker.exists())
+        run.assert_not_called()
+
+    @patch.object(gate.subprocess, 'run')
     def test_unknown_enabled_state_keeps_marker(self, run):
         run.side_effect = [self.result(), self.result(1, '')]
         gate.prepare(self.link, self.marker)
