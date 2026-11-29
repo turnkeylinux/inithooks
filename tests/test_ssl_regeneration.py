@@ -53,6 +53,17 @@ printf '%s\n' "$*" >> "$CALLS"
         self.assertNotIn("webmin", self.calls.read_text())
         self.assertIn("restart --quiet apache2", self.calls.read_text())
 
+    def test_active_ftps_reloads_generated_certificate(self):
+        self.env["ACTIVE_SERVICES"] = "pure-ftpd"
+        self.assertEqual(self.run_hook().returncode, 0)
+        self.assertEqual(self.calls.read_text().splitlines(), [
+            "generate --default --force", "restart --quiet pure-ftpd", "update-ca"])
+
+    def test_inactive_ftps_is_not_started(self):
+        self.env["ACTIVE_SERVICES"] = "apache2"
+        self.assertEqual(self.run_hook().returncode, 0)
+        self.assertNotIn("pure-ftpd", self.calls.read_text())
+
     def test_manual_initialization_keeps_existing_certificate_untouched(self):
         self.env["_TURNKEY_INIT"] = "1"
         self.assertEqual(self.run_hook().returncode, 0)
