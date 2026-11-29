@@ -104,6 +104,20 @@ class FTPSFirstbootGateTests(unittest.TestCase):
         self.assertTrue(self.marker.exists())
         self.assertEqual(self.link.readlink(), Path(gate.PENDING))
 
+    @patch.object(gate.subprocess, 'run')
+    def test_certificate_validation_checks_embedded_and_separate_keys(self, run):
+        run.side_effect = [self.result(0, b'public\n'), self.result(0, b'public\n'),
+                           self.result(0, b'wrong-embedded\n')]
+        with self.assertRaises(RuntimeError):
+            gate.validate_certificate()
+        self.assertEqual(run.call_count, 3)
+
+    @patch.object(gate.subprocess, 'run')
+    def test_certificate_validation_accepts_matching_keys(self, run):
+        run.return_value = self.result(0, b'public\n')
+        gate.validate_certificate()
+        self.assertEqual(run.call_count, 3)
+
 
 if __name__ == '__main__':
     unittest.main()

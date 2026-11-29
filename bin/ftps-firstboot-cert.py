@@ -54,6 +54,17 @@ def mark_ready(marker=MARKER):
         os.close(fd)
 
 
+def validate_certificate(cert=CERT, key='/etc/ssl/private/cert.key'):
+    def public_key(args):
+        return subprocess.run(args, check=True, capture_output=True).stdout.strip()
+
+    certificate = public_key(['openssl', 'x509', '-pubkey', '-noout', '-in', cert])
+    separate_key = public_key(['openssl', 'pkey', '-pubout', '-in', key])
+    embedded_key = public_key(['openssl', 'pkey', '-pubout', '-in', cert])
+    if not certificate or certificate != separate_key or certificate != embedded_key:
+        raise RuntimeError('FTP certificate and private keys do not match')
+
+
 def activate(link=LINK, marker=MARKER):
     if not marker.is_file():
         return
@@ -83,10 +94,12 @@ def main():
             return 0 if ready() else 1
         elif sys.argv[1:] == ['mark-ready']:
             mark_ready()
+        elif sys.argv[1:] == ['validate']:
+            validate_certificate()
         elif sys.argv[1:] == ['activate']:
             activate()
         else:
-            raise RuntimeError('Expected prepare, pending, ready, mark-ready or activate')
+            raise RuntimeError('Expected prepare, pending, ready, validate, mark-ready or activate')
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f'FTPS first-boot certificate: {exc}', file=sys.stderr)
         return 1

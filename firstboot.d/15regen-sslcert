@@ -64,11 +64,7 @@ for _wait in {1..5}; do
 done
 
 if [[ "$ftps_pending" == true ]]; then
-    cert_pub=$(openssl x509 -pubkey -noout -in /etc/ssl/private/cert.pem) \
-        || fatal "Cannot read the generated certificate."
-    key_pub=$(openssl pkey -pubout -in /etc/ssl/private/cert.key) \
-        || fatal "Cannot read the generated private key."
-    [[ "$cert_pub" == "$key_pub" ]] || fatal "Generated certificate and key do not match."
+    "$ftps_helper" validate
     "$ftps_helper" mark-ready
     "$ftps_helper" activate
 fi
