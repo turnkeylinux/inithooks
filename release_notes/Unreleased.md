@@ -1,4 +1,4 @@
 # Unreleased
 
-* Restart an active Pure-FTPd service after first-boot certificate generation,
-  so FTPS presents the newly generated server certificate.
+* Keep newly built Pure-FTPd services offline until first-boot certificate
+  generation completes, and restart an already active service afterward.

@@ -4,7 +4,12 @@
 # reconfigure-description: Generate the initial server certificates.
 # Regenerate self-signed TLS/SSL cert & key
 
-[[ -n "$_TURNKEY_INIT" ]] && exit 0
+ftps_helper=/usr/lib/inithooks/bin/ftps-firstboot-cert.py
+ftps_pending=false
+if [[ -x "$ftps_helper" ]] && "$ftps_helper" pending; then
+    ftps_pending=true
+fi
+[[ -n "$_TURNKEY_INIT" && "$ftps_pending" != true ]] && exit 0
 
 [[ -e $INITHOOKS_CONF ]] && . "$INITHOOKS_CONF"
 
@@ -54,8 +59,18 @@ for _wait in {1..5}; do
     sleep 1
 done
 
+if [[ "$ftps_pending" == true ]]; then
+    cert_pub=$(openssl x509 -pubkey -noout -in /etc/ssl/private/cert.pem) \
+        || fatal "Cannot read the generated certificate."
+    key_pub=$(openssl pkey -pubout -in /etc/ssl/private/cert.key) \
+        || fatal "Cannot read the generated private key."
+    [[ "$cert_pub" == "$key_pub" ]] || fatal "Generated certificate and key do not match."
+    "$ftps_helper" activate
+fi
+
 info "Restarting relevant services."
 for service in "${SERVICES[@]}"; do
+    [[ "$service" == pure-ftpd && "$ftps_pending" == true ]] && continue
     # only restart services that are running
     if systemctl is-active --quiet "${service}.service"; then
         info "$service running; restarting..."
