@@ -1,0 +1,8 @@
+#!/bin/sh
+
+# A Hub response ends enrollment retries, even if the address was rejected.
+status=$(curl "$@" --write-out '%{http_code}') || true
+case "$status" in
+    [1-5][0-9][0-9]) exit 0 ;;
+    *) exit 1 ;;
+esac

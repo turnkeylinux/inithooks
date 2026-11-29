@@ -27,7 +27,7 @@ class ScheduledHelperUpgradeTest(unittest.TestCase):
         systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALL_LOG"\n')
         systemctl.chmod(0o755)
         source = (ROOT / "debian/postinst").read_text()
-        for directory in ("/etc/systemd/system", "/etc/cron.daily", "/usr/lib/python3", "/var/lib/tklbam", "/run"):
+        for directory in ("/etc/systemd/system", "/etc/cron.daily", "/etc/cron.hourly", "/usr/lib/python3", "/var/lib/tklbam", "/run"):
             source = source.replace(directory + "/", str(self.root) + directory + "/")
         self.script = self.root / "postinst"
         self.script.write_text(source)
@@ -118,6 +118,44 @@ class ScheduledHelperUpgradeTest(unittest.TestCase):
         self.assertEqual(cron.read_text(), "# Stock job installed by TKLBAM\n")
         self.assertEqual(cron.stat().st_mode & 0o777, 0o644)
         self.assertFalse(marker.exists())
+
+    def test_upgrade_moves_legacy_alert_retry_to_daily(self):
+        hourly = self.root / "etc/cron.hourly/enable_secalerts"
+        daily = self.root / "etc/cron.daily/enable_secalerts"
+        hourly.parent.mkdir(parents=True)
+        daily.parent.mkdir(parents=True)
+        original = ('#!/bin/bash -e\n'
+                    'curl https://hub.turnkeylinux.org/api/server/secalerts/ --silent --fail || exit 0\n'
+                    'rm -f -- "$0"\n')
+        hourly.write_text(original)
+        hourly.chmod(0o700)
+
+        self.run_postinst("configure", "2.3.6+14")
+
+        self.assertFalse(hourly.exists())
+        expected = original.replace('curl https:', '/usr/lib/inithooks/bin/secalerts-retry https:')
+        self.assertEqual(daily.read_text(), expected)
+        self.assertEqual(daily.stat().st_mode & 0o777, 0o700)
+
+        hourly.write_text(original.replace('--silent', '--max-time 5'))
+        hourly.chmod(0o700)
+        self.run_postinst("configure", "2.3.6+14")
+
+        self.assertFalse(os.access(hourly, os.X_OK))
+        self.assertEqual(daily.read_text(), expected)
+
+    def test_upgrade_preserves_a_custom_hourly_alert_script(self):
+        hourly = self.root / "etc/cron.hourly/enable_secalerts"
+        hourly.parent.mkdir(parents=True)
+        original = '#!/bin/sh\ncurl https://hub.turnkeylinux.org/api/server/secalerts/ --custom\n'
+        hourly.write_text(original)
+        hourly.chmod(0o700)
+
+        self.run_postinst("configure", "2.3.6+14")
+
+        self.assertEqual(hourly.read_text(), original)
+        self.assertTrue(os.access(hourly, os.X_OK))
+        self.assertFalse((self.root / "etc/cron.daily/enable_secalerts").exists())
 
     def test_metapackage_requires_migration_version(self):
         control = (ROOT / "debian/control").read_text().split("Package: turnkey-hub\n", 1)[1]

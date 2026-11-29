@@ -58,11 +58,12 @@ enable_security_alerts() {
     [ -e "$f" ] && turnkey_version=$(sed "s/.*(\(.*\)).*/\1/" $f)
     [ -n "$turnkey_version" ] || turnkey_version=$(turnkey-version)
 
-    script=/etc/cron.hourly/enable_secalerts
+    script=/etc/cron.daily/enable_secalerts
+    retry_helper="$(dirname "$0")/secalerts-retry"
     umask 077
     {
         printf '#!/bin/bash -e\n'
-        printf 'curl https://hub.turnkeylinux.org/api/server/secalerts/ --connect-timeout 5 --max-time 15 --data-urlencode %q --data-urlencode %q --silent --fail --output /dev/null || exit 0\n' "email=$email" "turnkey_version=$turnkey_version"
+        printf '%q https://hub.turnkeylinux.org/api/server/secalerts/ --connect-timeout 5 --max-time 15 --data-urlencode %q --data-urlencode %q --silent --output /dev/null || exit 0\n' "$retry_helper" "email=$email" "turnkey_version=$turnkey_version"
         printf 'rm -f -- "$0"\n'
     } > "$script"
     chmod 700 "$script"
