@@ -24,7 +24,7 @@ class PveAdminPasswordTests(unittest.TestCase):
         self.captured = self.root / "captured"
         for name, body in {
             "id": "echo 0\n",
-            "getent": "[ \"${FAIL_GETENT:-0}\" != 1 ] || exit 1\nprintf 'root:%s:1:2:3:4:5:6:7\\n' \"$ROOT_HASH\"\n",
+            "getent": "[ \"${FAIL_GETENT:-0}\" != 1 ] || exit 1\nprintf 'root:%s:%s:0:%s:7::%s:\\n' \"$ROOT_HASH\" \"${ROOT_LAST-20000}\" \"${ROOT_MAX-99999}\" \"${ROOT_EXPIRES-}\"\n",
             "chpasswd": "cat > \"$CAPTURED\"\n[ \"${FAIL_COPY:-0}\" != 1 ]\n",
         }.items():
             path = self.root / name
@@ -75,6 +75,27 @@ class PveAdminPasswordTests(unittest.TestCase):
         self.marker.unlink()
         self.assertEqual(self.invoke().returncode, 0)
         self.assertFalse(self.captured.exists())
+
+    def test_expired_and_invalid_account_or_password_state_is_not_copied(self):
+        cases = ({"ROOT_EXPIRES": "1"}, {"ROOT_EXPIRES": "0"},
+                 {"ROOT_EXPIRES": "invalid"}, {"ROOT_LAST": "1", "ROOT_MAX": "1"},
+                 {"ROOT_LAST": "0"}, {"ROOT_LAST": "invalid"}, {"ROOT_MAX": "invalid"})
+        for options in cases:
+            with self.subTest(options=options):
+                self.passwd.write_text("root:x:0:0:root:/root:/bin/bash\n")
+                self.captured.unlink(missing_ok=True)
+                result = self.invoke(**options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(self.captured.exists())
+
+    def test_unexpired_account_and_disabled_password_aging_are_copied(self):
+        for options in ({"ROOT_EXPIRES": "99999"}, {"ROOT_LAST": "", "ROOT_MAX": ""}):
+            with self.subTest(options=options):
+                self.passwd.write_text("root:x:0:0:root:/root:/bin/bash\n")
+                self.captured.unlink(missing_ok=True)
+                result = self.invoke(**options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.captured.read_text(), "admin:" + HASH + "\n")
 
     def test_failed_copy_stops_before_lock_and_retry_finishes(self):
         result = self.invoke(FAIL_COPY="1")

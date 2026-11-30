@@ -91,7 +91,7 @@ pve_admin_password_prepare() {
 pve_admin_password_apply() (
     set -eo pipefail
     local marker=/var/lib/inithooks/pve-admin-password/pending
-    local had_xtrace=false root_record= root_hash=
+    local had_xtrace=false root_record= root_hash= password_last= password_max= account_expiry= today=
     [ -e "$marker" ] || return 0
     if [[ $- == *x* ]]; then
         had_xtrace=true
@@ -99,8 +99,25 @@ pve_admin_password_apply() (
     fi
     trap 'unset root_record root_hash; if [[ "$had_xtrace" == true ]]; then set -x; fi' EXIT
     root_record=$(getent shadow root) || { echo "Unable to read the provisioned administrator state." >&2; exit 1; }
-    IFS=: read -r _ root_hash _ <<< "$root_record"
+    IFS=: read -r _ root_hash password_last _ password_max _ _ account_expiry _ <<< "$root_record"
     case "$root_hash" in ''|'!'*|'*'*) root_hash= ;; esac
+    if [[ -n "$root_hash" ]]; then
+        today=$(( $(date +%s) / 86400 ))
+        if [[ -n "$account_expiry" ]]; then
+            if [[ ! "$account_expiry" =~ ^[0-9]+$ ]] || (( 10#$account_expiry <= today )); then
+                root_hash=
+            fi
+        fi
+        if [[ -n "$password_last" ]]; then
+            if [[ ! "$password_last" =~ ^[0-9]+$ ]] || (( 10#$password_last == 0 )); then
+                root_hash=
+            elif [[ -n "$password_max" ]]; then
+                if [[ ! "$password_max" =~ ^[0-9]+$ ]] || (( 10#$password_last + 10#$password_max <= today )); then
+                    root_hash=
+                fi
+            fi
+        fi
+    fi
     if [[ -n "$root_hash" ]]; then
         printf 'admin:%s\n' "$root_hash" | chpasswd -e
     fi
