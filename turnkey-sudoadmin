@@ -19,7 +19,7 @@ info() { echo "INFO [$(basename $0)]: $@"; }
 
 usage() {
 cat<<EOF
-Syntax: $(basename $0) on|off|status [--disable-setpass]
+Syntax: $(basename $0) on|off|status [--disable-setpass [--enable-disabled-samba-account]]
 Configure system to use admin user with sudo, or root
 
 On:
@@ -44,6 +44,10 @@ Off:
     - unsets root ssh login banner
     - restarts ssh daemon, if it is running
     - sets root password interactively (unless --disable-setpass)
+
+For a server with Samba, a disabled target account requires confirmation.
+For a password-preserving noninteractive switch, pass
+--enable-disabled-samba-account to explicitly enable that target account.
 
 Status:
     - checks turnkey-sudoadmin status, returns one of the following:
@@ -242,22 +246,29 @@ admin_transition_cleanup() {
     local result=$?
     clear_prompt_secret
     if [ "$result" -ne 0 ] && [ "${admin_service_transition:-0}" = 1 ]; then
-        /usr/lib/inithooks/bin/sudoadmin-service-transition failed "$admin_transition_direction" || true
+        /usr/lib/inithooks/bin/sudoadmin-service-transition failed "$admin_transition_direction" "$admin_transition_password_option" "$admin_transition_approval" || true
     fi
 }
 
 admin_transition_begin() {
-    local direction=$1 password_option=${2:-}
+    local direction=$1 password_option=${2:-} approval=${3:-}
+    [[ -z "$password_option" || "$password_option" == --disable-setpass ]] || fatal "Unknown option: $password_option"
+    [[ -z "$approval" || ( "$password_option" == --disable-setpass && "$approval" == --enable-disabled-samba-account ) ]] || fatal "Unknown or incompatible option: $approval"
     [ "${_TURNKEY_SUDOADMIN_FIRSTBOOT:-0}" != 1 ] || return 0
-    [ -x /usr/lib/inithooks/bin/sudoadmin-service-transition ] || return 0
+    if [ ! -x /usr/lib/inithooks/bin/sudoadmin-service-transition ]; then
+        [ -z "$approval" ] || fatal "This server does not support enabling a disabled Samba account."
+        return 0
+    fi
     # Hold the lock through finish/cleanup so a second switch cannot unmask a
     # service while the first switch is still changing accounts.
     exec {admin_transition_lock}>/run/lock/turnkey-sudoadmin.lock
     flock -n "$admin_transition_lock" || fatal "Another administrator switch is running."
     admin_transition_direction=$direction
+    admin_transition_password_option=$password_option
+    admin_transition_approval=$approval
     admin_service_transition=1
     trap admin_transition_cleanup EXIT
-    /usr/lib/inithooks/bin/sudoadmin-service-transition prepare "$direction" "$password_option"
+    /usr/lib/inithooks/bin/sudoadmin-service-transition prepare "$direction" "$password_option" "$approval"
 }
 
 admin_transition_finish() {
@@ -265,6 +276,17 @@ admin_transition_finish() {
     /usr/lib/inithooks/bin/sudoadmin-service-transition finish "$admin_transition_direction"
     admin_service_transition=0
     trap - EXIT
+}
+
+admin_transition_set_password() {
+    local username=$1 password_option=${2:-}
+    [ "${admin_service_transition:-0}" = 1 ] || return 0
+    [ "$password_option" != --disable-setpass ] || return 0
+    # Apply the selected password before explicitly unlocking the destination
+    # account or restarting SSH. chpasswd may itself unlock the account, but
+    # it cannot make the old password usable as a result of this switch.
+    set_prompted_password "$username"
+    admin_transition_password_applied=1
 }
 
 set_status() {
@@ -285,14 +307,19 @@ check_status() {
 }
 
 case $1 in
+    --supports-service-transition)
+        [ "$#" -eq 1 ] || usage
+        exit 0
+        ;;
     on)
         [ "$(id -u)" != "0" ] && fatal "must be run with root permissions"
         [ "$2" == "--disable-setpass" ] || prompt_target_password "admin"
-        admin_transition_begin on "${2:-}"
+        admin_transition_begin on "${2:-}" "${3:-}"
         install_sudo;
         create_user "admin";
         passwordless_sudo "admin";
         inithooks_sudoadmin "true";
+        admin_transition_set_password "admin" "${2:-}"
         setup_initfence "admin";
         update_confconsole_services "admin" "root";
         ssh_authorizedkeys_inithook "admin";
@@ -303,15 +330,16 @@ case $1 in
         set_sshrootbanner 'Please login as user "admin" rather than user "root".';
         restart_sshd;
         set_status "on"
-        [ "$2" == "--disable-setpass" ] || set_prompted_password "admin";
+        [ "$2" == "--disable-setpass" ] || [ "${admin_transition_password_applied:-0}" = 1 ] || set_prompted_password "admin";
         admin_transition_finish
         ;;
 
     off)
         [ "$(id -u)" != "0" ] && fatal "must be run with root permissions"
         [ "$2" == "--disable-setpass" ] || prompt_target_password "root"
-        admin_transition_begin off "${2:-}"
+        admin_transition_begin off "${2:-}" "${3:-}"
         inithooks_sudoadmin "false";
+        admin_transition_set_password "root" "${2:-}"
         setup_initfence "root";
         update_confconsole_services "root" "admin";
         ssh_authorizedkeys_inithook "root";
@@ -322,7 +350,7 @@ case $1 in
         set_sshrootbanner "";
         restart_sshd;
         set_status "off"
-        [ "$2" == "--disable-setpass" ] || set_prompted_password "root";
+        [ "$2" == "--disable-setpass" ] || [ "${admin_transition_password_applied:-0}" = 1 ] || set_prompted_password "root";
         admin_transition_finish
         ;;
 

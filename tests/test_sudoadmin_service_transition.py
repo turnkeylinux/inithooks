@@ -18,7 +18,7 @@ class ServiceTransitionTests(unittest.TestCase):
         self.log = root / "calls"
         self.helper = root / "transition"
         self.helper.write_text(
-            '#!/bin/bash\necho "$1 $2" >> "$CALLS"\n'
+            '#!/bin/bash\necho "$1 $2${4:+ $4}" >> "$CALLS"\n'
             '[[ "${FAIL_PHASE:-}" != "$1" ]]\n'
         )
         self.helper.chmod(0o755)
@@ -31,7 +31,8 @@ class ServiceTransitionTests(unittest.TestCase):
         commands = ("install_sudo", "create_user", "passwordless_sudo", "inithooks_sudoadmin",
                     "setup_initfence", "update_confconsole_services", "ssh_authorizedkeys_inithook",
                     "ssh_authorizedkeys_merge", "user_state", "permitrootlogin_ssh",
-                    "set_sshrootbanner", "restart_sshd", "set_status")
+                    "set_sshrootbanner", "restart_sshd", "set_status", "prompt_target_password",
+                    "set_prompted_password")
         overrides = "\n".join(
             f'{name}() {{ echo "{name} $*" >> "$CALLS"; '
             f'[[ "${{FAIL_MUTATION:-}}" != {name} ]]; }}'
@@ -41,8 +42,13 @@ class ServiceTransitionTests(unittest.TestCase):
         self.script.write_text(program.replace("case $1 in", overrides + "\ncase $1 in"))
         self.env = dict(os.environ, CALLS=str(self.log), PATH=f"{root}:{os.environ['PATH']}")
 
-    def invoke(self, direction, **extra):
-        result = subprocess.run(["bash", str(self.script), direction, "--disable-setpass"],
+    def invoke(self, direction, option="--disable-setpass", approval="", **extra):
+        args = ["bash", str(self.script), direction]
+        if option:
+            args.append(option)
+        if approval:
+            args.append(approval)
+        result = subprocess.run(args,
                                 env={**self.env, **extra}, capture_output=True, text=True)
         return result, self.log.read_text().splitlines() if self.log.exists() else []
 
@@ -77,6 +83,31 @@ class ServiceTransitionTests(unittest.TestCase):
         result, calls = self.invoke("off")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(call.startswith(("prepare", "finish", "failed")) for call in calls))
+
+    def test_explicit_samba_approval_is_forwarded_only_for_preserved_password(self):
+        approval = "--enable-disabled-samba-account"
+        result, calls = self.invoke("off", approval=approval)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[0], "prepare off " + approval)
+        self.log.unlink()
+        result, calls = self.invoke("off", option="", approval=approval)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(call.startswith("user_state") for call in calls))
+
+    def test_failed_prompted_password_precedes_unlock_and_ssh_restart(self):
+        for direction in ("on", "off"):
+            with self.subTest(direction=direction):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.invoke(direction, option="", FAIL_MUTATION="set_prompted_password")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("failed " + direction, calls)
+                self.assertFalse(any(call.startswith("user_state") for call in calls))
+                self.assertFalse(any(call.startswith("restart_sshd") for call in calls))
+
+    def test_transition_capability_is_available(self):
+        result = subprocess.run(["bash", str(self.script), "--supports-service-transition"],
+                                env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
