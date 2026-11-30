@@ -230,8 +230,41 @@ set_prompted_password() {
         result=$?
     fi
     clear_prompt_secret
-    trap - EXIT
+    if [ "${admin_service_transition:-0}" != 1 ]; then
+        trap - EXIT
+    fi
     return "$result"
+}
+
+# A service integration can fence its own access while the system account,
+# password and SSH settings change. Firstboot services have separate hooks.
+admin_transition_cleanup() {
+    local result=$?
+    clear_prompt_secret
+    if [ "$result" -ne 0 ] && [ "${admin_service_transition:-0}" = 1 ]; then
+        /usr/lib/inithooks/bin/sudoadmin-service-transition failed "$admin_transition_direction" || true
+    fi
+}
+
+admin_transition_begin() {
+    local direction=$1 password_option=${2:-}
+    [ "${_TURNKEY_SUDOADMIN_FIRSTBOOT:-0}" != 1 ] || return 0
+    [ -x /usr/lib/inithooks/bin/sudoadmin-service-transition ] || return 0
+    # Hold the lock through finish/cleanup so a second switch cannot unmask a
+    # service while the first switch is still changing accounts.
+    exec {admin_transition_lock}>/run/lock/turnkey-sudoadmin.lock
+    flock -n "$admin_transition_lock" || fatal "Another administrator switch is running."
+    admin_transition_direction=$direction
+    admin_service_transition=1
+    trap admin_transition_cleanup EXIT
+    /usr/lib/inithooks/bin/sudoadmin-service-transition prepare "$direction" "$password_option"
+}
+
+admin_transition_finish() {
+    [ "${admin_service_transition:-0}" = 1 ] || return 0
+    /usr/lib/inithooks/bin/sudoadmin-service-transition finish "$admin_transition_direction"
+    admin_service_transition=0
+    trap - EXIT
 }
 
 set_status() {
@@ -255,6 +288,7 @@ case $1 in
     on)
         [ "$(id -u)" != "0" ] && fatal "must be run with root permissions"
         [ "$2" == "--disable-setpass" ] || prompt_target_password "admin"
+        admin_transition_begin on "${2:-}"
         install_sudo;
         create_user "admin";
         passwordless_sudo "admin";
@@ -270,11 +304,13 @@ case $1 in
         restart_sshd;
         set_status "on"
         [ "$2" == "--disable-setpass" ] || set_prompted_password "admin";
+        admin_transition_finish
         ;;
 
     off)
         [ "$(id -u)" != "0" ] && fatal "must be run with root permissions"
         [ "$2" == "--disable-setpass" ] || prompt_target_password "root"
+        admin_transition_begin off "${2:-}"
         inithooks_sudoadmin "false";
         setup_initfence "root";
         update_confconsole_services "root" "admin";
@@ -287,6 +323,7 @@ case $1 in
         restart_sshd;
         set_status "off"
         [ "$2" == "--disable-setpass" ] || set_prompted_password "root";
+        admin_transition_finish
         ;;
 
     status)
