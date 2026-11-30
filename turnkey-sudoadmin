@@ -74,6 +74,39 @@ create_user() {
     echo ${username}:$(mcookie) | chpasswd
 }
 
+# PVE sets the root password outside the guest and disables 30rootpass. If
+# firstboot creates a sudo administrator, let it inherit that password without
+# exposing the hash in arguments or trace output. The marker contains no hash;
+# it permits a failed copy to be retried before root is locked.
+pve_admin_password_prepare() {
+    [ "${_TURNKEY_SUDOADMIN_FIRSTBOOT:-0}" = 1 ] || return 0
+    [ -e /var/lib/turnkey-info/inithooks.service/lxc ] || return 0
+    if ! grep -q '^admin:' /etc/passwd; then
+        install -d -m 0700 /var/lib/inithooks/pve-admin-password
+        : > /var/lib/inithooks/pve-admin-password/pending
+        chmod 0600 /var/lib/inithooks/pve-admin-password/pending
+    fi
+}
+
+pve_admin_password_apply() (
+    set -eo pipefail
+    local marker=/var/lib/inithooks/pve-admin-password/pending
+    local had_xtrace=false root_record= root_hash=
+    [ -e "$marker" ] || return 0
+    if [[ $- == *x* ]]; then
+        had_xtrace=true
+        set +x
+    fi
+    trap 'unset root_record root_hash; if [[ "$had_xtrace" == true ]]; then set -x; fi' EXIT
+    root_record=$(getent shadow root) || { echo "Unable to read the provisioned administrator state." >&2; exit 1; }
+    IFS=: read -r _ root_hash _ <<< "$root_record"
+    case "$root_hash" in ''|'!'*|'*'*) root_hash= ;; esac
+    if [[ -n "$root_hash" ]]; then
+        printf 'admin:%s\n' "$root_hash" | chpasswd -e
+    fi
+    rm -f "$marker"
+)
+
 passwordless_sudo() {
     info $FUNCNAME $@
     username=$1
@@ -316,7 +349,9 @@ case $1 in
         [ "$2" == "--disable-setpass" ] || prompt_target_password "admin"
         admin_transition_begin on "${2:-}" "${3:-}"
         install_sudo;
+        pve_admin_password_prepare;
         create_user "admin";
+        pve_admin_password_apply;
         passwordless_sudo "admin";
         inithooks_sudoadmin "true";
         admin_transition_set_password "admin" "${2:-}"
