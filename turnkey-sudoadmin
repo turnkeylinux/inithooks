@@ -91,17 +91,29 @@ pve_admin_password_prepare() {
 pve_admin_password_apply() (
     set -eo pipefail
     local marker=/var/lib/inithooks/pve-admin-password/pending
-    local had_xtrace=false root_record= root_hash= password_last= password_max= account_expiry= today=
-    [ -e "$marker" ] || return 0
+    local applied=/var/lib/inithooks/pve-admin-password/applied
+    local had_xtrace=false root_record= root_hash= password_last= password_min= password_max=
+    local password_warn= password_inactive= account_expiry= today= field=
+    if [ "${_TURNKEY_SUDOADMIN_FIRSTBOOT:-0}" != 1 ] || [ ! -e /var/lib/turnkey-info/inithooks.service/lxc ]; then
+        echo none
+        return 0
+    fi
+    if [ ! -e "$marker" ]; then
+        if [ -e "$applied" ]; then echo copied; else echo none; fi
+        return 0
+    fi
     if [[ $- == *x* ]]; then
         had_xtrace=true
         set +x
     fi
     trap 'unset root_record root_hash; if [[ "$had_xtrace" == true ]]; then set -x; fi' EXIT
     root_record=$(getent shadow root) || { echo "Unable to read the provisioned administrator state." >&2; exit 1; }
-    IFS=: read -r _ root_hash password_last _ password_max _ _ account_expiry _ <<< "$root_record"
+    IFS=: read -r _ root_hash password_last password_min password_max password_warn password_inactive account_expiry _ <<< "$root_record"
     case "$root_hash" in ''|'!'*|'*'*) root_hash= ;; esac
     if [[ -n "$root_hash" ]]; then
+        for field in "$password_last" "$password_min" "$password_max" "$password_warn" "$password_inactive" "$account_expiry"; do
+            if [[ -n "$field" && ! "$field" =~ ^[0-9]+$ ]]; then root_hash=; fi
+        done
         today=$(( $(date +%s) / 86400 ))
         if [[ -n "$account_expiry" ]]; then
             if [[ ! "$account_expiry" =~ ^[0-9]+$ ]] || (( 10#$account_expiry <= today )); then
@@ -119,7 +131,18 @@ pve_admin_password_apply() (
         fi
     fi
     if [[ -n "$root_hash" ]]; then
+        # Keep the new account unavailable while chpasswd resets its password
+        # age. Restore all source aging fields before allowing an admin login.
+        chage -E 1 admin
         printf 'admin:%s\n' "$root_hash" | chpasswd -e
+        chage -d "${password_last:--1}" -m "${password_min:--1}" -M "${password_max:--1}" \
+            -W "${password_warn:--1}" -I "${password_inactive:--1}" -E "${account_expiry:--1}" admin
+        : > "$applied"
+        chmod 0600 "$applied"
+        echo copied
+    else
+        rm -f "$applied"
+        echo none
     fi
     rm -f "$marker"
 )
@@ -230,7 +253,9 @@ user_state() {
     passwd --${action} $username
     if [ $username != "root" ]; then
         [ $action == "lock" ] && usermod --expiredate "1" $username
-        [ $action == "unlock" ] && usermod --expiredate "" $username
+        if [ "$action" == "unlock" ] && [ "${pve_admin_password_result:-none}" != copied ]; then
+            usermod --expiredate "" "$username"
+        fi
     fi
     return 0
 }
@@ -368,7 +393,7 @@ case $1 in
         install_sudo;
         pve_admin_password_prepare;
         create_user "admin";
-        pve_admin_password_apply;
+        pve_admin_password_result=$(pve_admin_password_apply);
         passwordless_sudo "admin";
         inithooks_sudoadmin "true";
         admin_transition_set_password "admin" "${2:-}"
