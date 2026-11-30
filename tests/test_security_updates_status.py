@@ -295,7 +295,7 @@ class SecurityUpdatesStatusTests(unittest.TestCase):
             with patch.object(status, "invoke", side_effect=[(0, None), (100, None)]):
                 self.assertEqual(status.manual(), 100)
             def partial(command, log, warnings, log_errors):
-                if command == ["apt-get", "update"]:
+                if command[:2] == ["apt-get", "update"]:
                     warnings.append("Failed to fetch")
                 return (0, None)
             with patch.object(status, "invoke", side_effect=partial):
@@ -304,6 +304,27 @@ class SecurityUpdatesStatusTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     status.manual()
             self.assertEqual(status.status()["manual"]["last_success"], "2026-01-01T00:00:01Z")
+
+    def test_manual_refresh_uses_only_security_sources_with_custom_retries(self):
+        config = ('Dir "/";\nDir::Etc "/etc/apt";\n'
+                  f'Dir::Etc::sourcelist "{status.SECURITY_SOURCES}";\n'
+                  'Dir::Etc::sourceparts "/dev/null";\nAcquire::Retries "2";\n')
+        options = ["-o", "Dir::Etc::sourceparts=/dev/null",
+                   "-o", "Dir::Etc::sourcelist=" + status.SECURITY_SOURCES]
+        with patch.dict(os.environ, {"APT_CONFIG": "/etc/apt/local-retries.conf"}), \
+             patch.object(status, "security_sources_available", return_value=True), \
+             patch.object(status, "invoke", return_value=(0, 0)) as apt, \
+             patch.object(status.subprocess, "run") as apt_config:
+            apt_config.return_value.stdout = config
+            self.assertEqual(status.manual(), 0)
+        apt_config.assert_called_once_with(["apt-config", *options, "dump"],
+                                           capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(apt.call_args_list[1].args[0],
+                         ["apt-get", "update", *options, "-o", "APT::Get::List-Cleanup=false"])
+        self.assertEqual(apt.call_args_list[3].args[0][5:9], options)
+        with patch.object(status.subprocess, "run") as apt_config:
+            apt_config.return_value.stdout = config + 'RootDir "/alternate";\n'
+            self.assertFalse(status.update_covers_security([], options))
 
     def test_manual_success_record_missing_corrupt_and_future_fail_closed(self):
         self.assertEqual(status.status()["manual"]["result"], "unknown")

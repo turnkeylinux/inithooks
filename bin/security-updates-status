@@ -293,10 +293,10 @@ def security_sources_available():
     return False
 
 
-def update_covers_security(args):
+def update_covers_security(args, source_options=None):
     # A custom APT configuration or source override can exclude the security
     # sources from the index refresh. Leave its outcome unmonitored.
-    if os.environ.get("APT_CONFIG"):
+    if source_options is None and os.environ.get("APT_CONFIG"):
         return False
     if any(
         arg in ("-c", "--config-file")
@@ -309,17 +309,26 @@ def update_covers_security(args):
     ):
         return False
     try:
-        result = subprocess.run(["apt-config", "dump"], capture_output=True,
+        result = subprocess.run(["apt-config", *(source_options or []), "dump"], capture_output=True,
                                 text=True, timeout=5, check=True)
     except (OSError, subprocess.SubprocessError):
         return False
     settings = {key.lower(): value for key, value in
                 re.findall(r'^([^\s]+) "([^"]*)";$', result.stdout, re.MULTILINE)}
-    return (all(settings.get(key) == expected for key, expected in {
+    expected_sources = {
         "dir": "/", "dir::etc": "etc/apt",
         "dir::etc::sourcelist": "sources.list",
         "dir::etc::sourceparts": "sources.list.d",
-    }.items()) and not any(
+    }
+    if source_options is not None:
+        # The source paths are absolute. APT RootDir can still redirect them
+        # and the package database, so do not certify an alternate root.
+        if settings.get("rootdir", "") not in ("", "/"):
+            return False
+        expected_sources.pop("dir::etc")
+        expected_sources["dir::etc::sourcelist"] = SECURITY_SOURCES
+        expected_sources["dir::etc::sourceparts"] = "/dev/null"
+    return (all(settings.get(key) == expected for key, expected in expected_sources.items()) and not any(
         settings.get(key, "").lower() not in ("", "false", "0", "no")
         for key in ("apt::get::simulate", "apt::get::download-only", "apt::get::print-uris")
     ))
@@ -462,14 +471,18 @@ def manual():
     logfile.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, DEBIAN_FRONTEND="noninteractive", LC_ALL="C")
     os.environ.update(env)
-    sources_available = security_sources_available() and update_covers_security([])
+    security_options = ["-o", "Dir::Etc::sourceparts=/dev/null",
+                        "-o", "Dir::Etc::sourcelist=" + SECURITY_SOURCES]
+    sources_available = security_sources_available() and update_covers_security([], security_options)
+    # Refresh the same repositories the upgrade uses. Keep indexes belonging
+    # to other repositories for ordinary APT commands and scheduled updates.
+    refresh = ["apt-get", "update", *security_options, "-o", "APT::Get::List-Cleanup=false"]
     commands = [
         ["dpkg", "--force-confdef", "--force-confold", "--configure", "-a"],
-        ["apt-get", "update"],
+        refresh,
         ["apt-get", "autoclean", "-y"],
         ["apt-get", "dist-upgrade", "-y", "-o", "APT::Get::Show-Upgraded=true",
-         "-o", "Dir::Etc::sourceparts=/dev/null",
-         "-o", "Dir::Etc::sourcelist=" + SECURITY_SOURCES,
+         *security_options,
          "-o", "DPkg::Options::=--force-confdef", "-o", "DPkg::Options::=--force-confold"],
     ]
     try:
@@ -485,16 +498,16 @@ def manual():
             incomplete = []
             for command in commands:
                 code, count = invoke(command, log,
-                                     incomplete if command == ["apt-get", "update"] else None,
+                                     incomplete if command == refresh else None,
                                      log_errors=True)
                 if code or incomplete:
                     if current:
-                        current["stage"] = ("repository refresh" if command == ["apt-get", "update"]
+                        current["stage"] = ("repository refresh" if command == refresh
                                             else "package configuration" if command[0] == "dpkg"
                                             else "security update installation")
                         record(current, "failed")
                     return code or 1
-                if current and command == ["apt-get", "update"] and not incomplete and sources_available:
+                if current and command == refresh and sources_available:
                     record_check(current)
             if not sources_available:
                 reason = "Could not verify the configured security update sources. Check the APT security repository configuration."
