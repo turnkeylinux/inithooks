@@ -128,6 +128,41 @@ class DialogWrapperTest(unittest.TestCase):
                 self.dialog.get_email('App email', 'Email:', 'existing@example.net')
                 self.assertEqual(self.dialog.inputbox.call_args.args[2], 'existing@example.net')
 
+    def test_domain_with_extra_parts_requires_confirmation(self):
+        self.dialog.inputbox = Mock(return_value=('ok', 'https://example.test:8443/path'))
+        self.dialog.yesno = Mock(return_value=True)
+        self.assertEqual(self.dialog.get_domain('Domain', 'Address:'),
+                         ('https', 'example.test'))
+        self.dialog.yesno.assert_called_once_with(
+            'Domain Confirmation',
+            'The port, path in "https://example.test:8443/path" will be removed - is "example.test" correct?')
+
+    def test_declined_domain_confirmation_reprompts(self):
+        self.dialog.inputbox = Mock(side_effect=[
+            ('ok', 'https://example.test:8443/path'), ('ok', 'other.test')])
+        self.dialog.yesno = Mock(return_value=False)
+        self.assertEqual(self.dialog.get_domain('Domain', 'Address:'),
+                         (None, 'other.test'))
+        self.assertEqual(self.dialog.inputbox.call_count, 2)
+        self.dialog.yesno.assert_called_once()
+
+    def test_clean_domain_needs_no_confirmation(self):
+        self.dialog.inputbox = Mock(return_value=('ok', 'https://example.test/'))
+        self.dialog.yesno = Mock()
+        self.assertEqual(self.dialog.get_domain('Domain', 'Address:'),
+                         ('https', 'example.test'))
+        self.dialog.yesno.assert_not_called()
+
+    def test_invalid_domain_reprompts_without_confirmation(self):
+        self.dialog.inputbox = Mock(side_effect=[
+            ('ok', 'https://http:'), ('ok', 'example.test')])
+        self.dialog.error = Mock()
+        self.dialog.yesno = Mock()
+        self.assertEqual(self.dialog.get_domain('Domain', 'Address:'),
+                         (None, 'example.test'))
+        self.dialog.error.assert_called_once()
+        self.dialog.yesno.assert_not_called()
+
     def test_debug_log_excludes_answers_and_widget_arguments(self):
         secret = "DoNotLogThisAnswer42!"
         result = ("ok", secret)

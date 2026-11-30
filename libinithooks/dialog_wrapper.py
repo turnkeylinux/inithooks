@@ -380,8 +380,8 @@ class Dialog:
             if not domain:
                 self.error(message)
                 continue
-            elif message == 'Extra parts':
-                if self.yesno('Domain Confirmation', f'Extra non-domain parts recieved, is this the domain you want to set? `{p.netloc}`'):
+            elif message is not None:
+                if self.yesno('Domain Confirmation', message):
                     return (scheme, domain)
                 continue
             else:
