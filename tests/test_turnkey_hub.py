@@ -1474,6 +1474,60 @@ class MailTest(unittest.TestCase):
             with patch.object(mail, "request", side_effect=mail.Error("Unavailable", code=code)):
                 self.assertEqual(unavailable, self.client.backup_readiness({}))
 
+    def test_combined_connection_status_sends_one_request_and_prints_only_display_facts(self):
+        device = CONFIG["device_id"]
+        proof = {"device_id": device, "control_secret": "c" * 43}
+        self.client.state["link"] = dict(proof, mode="hub")
+        self.client.save()
+        identity = {"backup_id": 4, "record_id": 6}
+        snapshot = {"connection_status": "linked", "device_id": device, "services": {
+            "mail": {"enabled": False, "status": "disabled"},
+            "dns": {"enabled": True, "hostname": "fixture.tklapp.com"},
+            "backup": {"requested": True},
+        }}
+        decision = {"status": "ready", "plan": "free", "existing_backup": True, "issues": []}
+        response = copy.deepcopy(snapshot)
+        response["services"]["backup"]["credential"] = "do not return"
+        response["backup_readiness"] = decision
+        output = io.StringIO()
+        with patch.object(mail.sys, "argv", ["turnkey-hub", "connection-status", "--backup-readiness", "--json"]), \
+                patch.object(mail.os, "geteuid", return_value=0), patch.object(mail.os, "umask"), \
+                patch.object(mail.sys, "stdin", io.StringIO(json.dumps(identity))), \
+                patch.object(mail.sys, "stdout", output), \
+                patch.object(mail, "locked", side_effect=AssertionError("write lock used")), \
+                patch.object(mail, "request", return_value=response) as request:
+            self.assertEqual(0, mail.main())
+        request.assert_called_once_with("status", dict(proof, backup_readiness=identity), "connections", timeout=4)
+        self.assertEqual({"hub_status": snapshot, "backup_readiness": decision}, json.loads(output.getvalue()))
+
+    def test_combined_connection_status_recovers_plain_and_revoked_snapshots(self):
+        device = CONFIG["device_id"]
+        unavailable = {"status": "unavailable", "plan": "unknown", "existing_backup": False, "issues": []}
+        with patch.object(mail, "request") as request:
+            result = self.client.connection_with_backup_readiness({})
+            self.assertEqual({"connection_status": "disconnected"}, result["hub_status"])
+            self.assertEqual(unavailable, result["backup_readiness"])
+        request.assert_not_called()
+        self.client.state["link"] = {"mode": "hub", "device_id": device, "control_secret": "c" * 43}
+        snapshot = {"connection_status": "linked", "device_id": device, "services": {
+            "mail": {"enabled": False}, "dns": {"enabled": False}, "backup": {"requested": True},
+        }}
+        with patch.object(mail, "request", return_value=snapshot) as request:
+            self.assertEqual({"hub_status": snapshot, "backup_readiness": unavailable},
+                             self.client.connection_with_backup_readiness({}))
+        request.assert_called_once()
+        with patch.object(mail, "request", side_effect=mail.Error("old Hub", code="invalid_request")) as request:
+            self.assertEqual({"hub_status": {}, "backup_readiness": unavailable},
+                             self.client.connection_with_backup_readiness({}))
+        request.assert_called_once()
+        for code in ("revoked", "invalid_credentials"):
+            with patch.object(mail, "request", side_effect=mail.Error("unavailable", code=code)) as request:
+                result = self.client.connection_with_backup_readiness({})
+                self.assertEqual({"connection_status": "disconnected", "device_id": device, "reason": code},
+                                 result["hub_status"])
+                self.assertEqual(unavailable, result["backup_readiness"])
+            request.assert_called_once()
+
     def test_read_only_status_requires_local(self):
         with patch.object(mail.sys, "argv", ["turnkey-hub", "status", "--read-only"]), \
                 patch.object(mail.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as error:

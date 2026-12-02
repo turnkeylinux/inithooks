@@ -1021,15 +1021,19 @@ class Mail:
             self.save()
         return {"status": result["status"], "interval": pairing["interval"]}
 
-    def connection_status(self):
+    def connection_status(self, *, backup_identity=None):
         """Read the Hub's current settings independently of local setup."""
         link = self.linked()
         if not link.get("control_secret"):
             return {"connection_status": "disconnected"}
         device_id = link["device_id"]
         proof = {"device_id": device_id, "control_secret": link["control_secret"]}
+        timeout = 2
+        if backup_identity is not None:
+            proof["backup_readiness"] = backup_identity
+            timeout = 4
         try:
-            value = request("status", proof, "connections", timeout=2)
+            value = request("status", proof, "connections", timeout=timeout)
         except Error as error:
             if error.code in ("invalid_credentials", "revoked"):
                 return {"connection_status": "disconnected", "device_id": device_id,
@@ -1042,28 +1046,42 @@ class Mail:
 
     def backup_readiness(self, identity):
         """Check the linked account without changing any local service state."""
+        return self.connection_with_backup_readiness(identity)["backup_readiness"]
+
+    def connection_with_backup_readiness(self, identity):
         unavailable = {"status": "unavailable", "plan": "unknown", "existing_backup": False, "issues": []}
-        link = self.linked()
-        if not link.get("control_secret"):
-            return unavailable
-        device_id = link["device_id"]
-        proof = {"device_id": device_id, "control_secret": link["control_secret"],
-                 "backup_readiness": identity}
+        combined = {"hub_status": {}, "backup_readiness": unavailable}
         try:
-            value = request("status", proof, "connections", timeout=4)
+            value = self.connection_status(backup_identity=identity)
         except Error:
-            return unavailable
-        if value.get("connection_status") != "linked" or value.get("device_id") != device_id:
-            return unavailable
+            return combined
+        if value["connection_status"] == "disconnected":
+            combined["hub_status"] = value
+            return combined
+
+        # Keep only the service display fields from the current status response.
+        services = {}
+        for name, flag, detail in (("mail", "enabled", "status"), ("dns", "enabled", "hostname"),
+                                   ("backup", "requested", None)):
+            entry = value["services"].get(name)
+            if not isinstance(entry, dict) or type(entry.get(flag)) is not bool:
+                break
+            services[name] = {flag: entry[flag]}
+            if detail and isinstance(entry.get(detail), str):
+                services[name][detail] = entry[detail]
+        else:
+            combined["hub_status"] = {"connection_status": "linked", "device_id": value["device_id"],
+                                      "services": services}
+
         decision = value.get("backup_readiness")
         if not isinstance(decision, dict) or set(decision) != {"status", "plan", "existing_backup", "issues"}:
-            return unavailable
+            return combined
         status, issues = decision["status"], decision["issues"]
         if (status not in ("ready", "action_required", "unavailable") or
                 decision["plan"] not in ("free", "paid", "unknown") or
                 type(decision["existing_backup"]) is not bool or not isinstance(issues, list) or
                 bool(issues) != (status == "action_required")):
-            return unavailable
+            return combined
         for issue in issues:
             if (not isinstance(issue, dict) or set(issue) != {"code", "action_url"} or
                     issue["code"] not in ("access_required", "aws_required", "aws_unusable", "plan_limit",
@@ -1071,8 +1089,9 @@ class Mail:
                     not isinstance(issue["action_url"], str) or
                     not re.fullmatch(r"/(?!/)[a-zA-Z0-9_/?=&.-]*|/account/connections/#server-[a-f0-9]{32}",
                                      issue["action_url"])):
-                return unavailable
-        return decision
+                return combined
+        combined["backup_readiness"] = decision
+        return combined
 
     def status(self, refresh=True):
         link = self.linked()
@@ -1234,7 +1253,9 @@ def main():
     status = commands.add_parser("status")
     status.add_argument("--local", action="store_true")
     status.add_argument("--read-only", action="store_true", help="Read local status without applying recovery")
-    commands.add_parser("connection-status", help="Read current Hub settings without applying them")
+    con_status = commands.add_parser("connection-status", help="Read current Hub settings without applying them")
+    con_status.add_argument("--backup-readiness", action="store_true",
+                            help="Include backup readiness using a JSON identity on standard input")
     commands.add_parser("backup-readiness", help="Check backup readiness for the linked Hub account")
     for name in ("reset", "reset-mail", "retry", "dns-update", "sync", "use-hub", "provision"):
         commands.add_parser(name)
@@ -1252,6 +1273,7 @@ def main():
     if local_read_only and not args.local:
         parser.error("status --read-only requires --local")
     read_only = local_read_only or args.command in ("connection-status", "backup-readiness")
+    combined_status = args.command == "connection-status" and args.backup_readiness
     try:
         if os.geteuid() != 0:
             raise Error("Run this command as root.")
@@ -1279,7 +1301,7 @@ def main():
             was_linked = bool(mail.linked().get("control_secret"))
             if args.command == "enroll":
                 result = mail.enroll(sys.stdin.read(512).strip())
-            elif args.command == "backup-readiness":
+            elif args.command == "backup-readiness" or combined_status:
                 try:
                     raw = sys.stdin.read(512)
                     identity = json.loads(raw)
@@ -1287,7 +1309,8 @@ def main():
                         raise ValueError()
                 except ValueError:
                     raise Error("Provide a backup identity as a JSON object on standard input.")
-                result = mail.backup_readiness(identity)
+                result = (mail.connection_with_backup_readiness(identity) if combined_status
+                          else mail.backup_readiness(identity))
             elif args.command == "credential":
                 result = mail.credential(args.service)
             elif args.command == "configure":
@@ -1384,7 +1407,7 @@ def main():
             run(["tklbam-init"], timeout=60)
         if result.get("dns_setup_error") and not args.json:
             print(result["dns_setup_error"], file=sys.stderr)
-        if args.json or args.command in ("credential", "backup-readiness"):
+        if args.json or args.command in ("credential", "backup-readiness") or combined_status:
             print(json.dumps(result, sort_keys=True))
         elif args.command == "connection-status":
             print("Hub connection: %s" % result["connection_status"])
