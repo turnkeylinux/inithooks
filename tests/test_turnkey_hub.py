@@ -1427,6 +1427,53 @@ class MailTest(unittest.TestCase):
                 self.assertRaises(mail.Error):
             self.client.connection_status()
 
+    def test_backup_readiness_returns_only_the_decision_without_recovery(self):
+        device = CONFIG["device_id"]
+        proof = {"device_id": device, "control_secret": "c" * 43}
+        self.client.state["link"] = dict(proof, mode="hub")
+        self.client.state["applying"] = {"original": "interrupted", "files": []}
+        self.client.save()
+        state_path = mail.STATE_DIR / "state.json"
+        before = state_path.read_bytes()
+        identity = {"backup_id": 1, "record_id": 2}
+        decision = {"status": "action_required", "plan": "free", "existing_backup": False,
+                    "issues": [{"code": "access_required", "action_url": "/account/connections/#server-" + device}]}
+        response = {"connection_status": "linked", "device_id": device,
+                    "services": {}, "backup_readiness": decision}
+        output = io.StringIO()
+        with patch.object(mail.sys, "argv", ["turnkey-hub", "backup-readiness"]), \
+                patch.object(mail.os, "geteuid", return_value=0), patch.object(mail.os, "umask"), \
+                patch.object(mail.sys, "stdin", io.StringIO(json.dumps(identity))), \
+                patch.object(mail.sys, "stdout", output), \
+                patch.object(mail, "locked", side_effect=AssertionError("write lock used")), \
+                patch.object(mail.Mail, "recover", side_effect=AssertionError("recovery ran")), \
+                patch.object(mail, "request", return_value=response) as request:
+            self.assertEqual(0, mail.main())
+        self.assertEqual(decision, json.loads(output.getvalue()))
+        request.assert_called_once_with("status", dict(proof, backup_readiness=identity), "connections", timeout=4)
+        self.assertEqual(before, state_path.read_bytes())
+        self.assertEqual([], self.calls)
+
+    def test_backup_readiness_falls_back_for_old_hub_network_and_bad_responses(self):
+        unavailable = {"status": "unavailable", "plan": "unknown", "existing_backup": False, "issues": []}
+        with patch.object(mail, "request") as request:
+            self.assertEqual(unavailable, self.client.backup_readiness({}))
+        request.assert_not_called()
+        device = CONFIG["device_id"]
+        self.client.state["link"] = {"mode": "hub", "device_id": device, "control_secret": "c" * 43}
+        old_hub = {"connection_status": "linked", "device_id": device, "services": {}}
+        invalid = dict(unavailable, status="action_required", issues=[{
+            "code": "aws_required", "action_url": "//foreign.example/amazon/"}])
+        ready = dict(unavailable, status="ready", plan="paid")
+        for value in (old_hub, dict(old_hub, backup_readiness=invalid),
+                      dict(old_hub, backup_readiness=ready, device_id="0" * 32),
+                      dict(old_hub, backup_readiness=dict(ready, credential="never return this"))):
+            with patch.object(mail, "request", return_value=value):
+                self.assertEqual(unavailable, self.client.backup_readiness({}))
+        for code in ("invalid_request", "revoked", "unavailable"):
+            with patch.object(mail, "request", side_effect=mail.Error("Unavailable", code=code)):
+                self.assertEqual(unavailable, self.client.backup_readiness({}))
+
     def test_read_only_status_requires_local(self):
         with patch.object(mail.sys, "argv", ["turnkey-hub", "status", "--read-only"]), \
                 patch.object(mail.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as error:
